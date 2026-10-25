@@ -3,15 +3,18 @@ FROM diegosouzapw/omniroute:latest
 
 USER root
 
-# Create and grant full permissions to data directory
-RUN mkdir -p /app/data /app/config && \
-    chmod -R 777 /app/data
+# Create and grant full permissions to data, config, and script directories
+RUN mkdir -p /app/data /app/config /app/scripts && \
+    chown -R node:node /app/data /app/config /app/scripts && \
+    chmod -R 777 /app/data /app/config /app/scripts
 
 # Copy self-hosted provider config and seed script
 COPY config/self-hosted-providers.yaml /app/config/self-hosted-providers.yaml
 COPY scripts/render/seed-flagship.mjs /app/scripts/seed-flagship.mjs
 COPY scripts/render/docker-entrypoint.sh /app/docker-entrypoint.sh
+
 RUN chmod +x /app/docker-entrypoint.sh && \
+    chown -R node:node /app/scripts /app/config /app/docker-entrypoint.sh && \
     chmod 644 /app/config/self-hosted-providers.yaml
 
 USER node

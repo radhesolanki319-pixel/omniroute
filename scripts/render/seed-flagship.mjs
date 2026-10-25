@@ -114,16 +114,11 @@ const FLAGSHIP_MODELS = [
 export async function seedDatabase() {
   try {
     const dataDir = process.env.DATA_DIR || '/app/data';
-    if (!fs.existsSync(dataDir)) {
-      try {
-        fs.mkdirSync(dataDir, { recursive: true });
-      } catch (err) {
-        console.warn(`[Seed] Cannot create ${dataDir}, continuing:`, err.message);
-      }
-    }
-
     const dbPath = path.join(dataDir, 'storage.sqlite');
-    console.log(`[Seed] Checking database at ${dbPath}...`);
+    if (!fs.existsSync(dbPath)) {
+      console.log(`[Seed] Database file not found at ${dbPath}, skipping seeding for now.`);
+      return;
+    }
 
     let Database;
     try {
@@ -141,64 +136,20 @@ export async function seedDatabase() {
 
     const db = new Database(dbPath);
 
-    // Ensure core tables exist
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS key_value (
-        namespace TEXT NOT NULL,
-        key TEXT NOT NULL,
-        value TEXT NOT NULL,
-        PRIMARY KEY (namespace, key)
-      );
+    // Verify OmniRoute has migrated the database before modifying it
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+      .all()
+      .map((r) => r.name);
 
-      CREATE TABLE IF NOT EXISTS provider_connections (
-        id TEXT PRIMARY KEY,
-        provider TEXT NOT NULL,
-        auth_type TEXT,
-        name TEXT,
-        email TEXT,
-        priority INTEGER DEFAULT 0,
-        is_active INTEGER DEFAULT 1,
-        access_token TEXT,
-        refresh_token TEXT,
-        expires_at TEXT,
-        token_expires_at TEXT,
-        scope TEXT,
-        project_id TEXT,
-        test_status TEXT,
-        error_code TEXT,
-        last_error TEXT,
-        last_error_at TEXT,
-        last_error_type TEXT,
-        last_error_source TEXT,
-        backoff_level INTEGER DEFAULT 0,
-        rate_limited_until TEXT,
-        health_check_interval INTEGER,
-        last_health_check_at TEXT,
-        last_tested TEXT,
-        api_key TEXT,
-        id_token TEXT,
-        provider_specific_data TEXT,
-        expires_in INTEGER,
-        display_name TEXT,
-        global_priority INTEGER,
-        default_model TEXT,
-        token_type TEXT,
-        consecutive_use_count INTEGER DEFAULT 0,
-        rate_limit_protection INTEGER DEFAULT 0,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
+    if (!tables.includes('api_keys') || !tables.includes('key_value')) {
+      console.log('[Seed] Core tables (api_keys, key_value) not yet created by OmniRoute, skipping.');
+      if (typeof db.close === 'function') db.close();
+      return;
+    }
 
-      CREATE TABLE IF NOT EXISTS api_keys (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        key TEXT NOT NULL UNIQUE,
-        machine_id TEXT,
-        created_at TEXT NOT NULL
-      );
-    `);
+    console.log('[Seed] Database ready. Inserting 107 Flagship Models and unified gateway records...');
 
-    // Prepare custom models payload
     const customModelsList = FLAGSHIP_MODELS.map((modelId) => ({
       id: modelId,
       name: modelId,
@@ -209,31 +160,6 @@ export async function seedDatabase() {
     }));
 
     const now = new Date().toISOString();
-
-    // 1. Seed customModels in key_value
-    const insertKV = db.prepare(`
-      INSERT INTO key_value (namespace, key, value)
-      VALUES (?, ?, ?)
-      ON CONFLICT(namespace, key) DO UPDATE SET value = excluded.value
-    `);
-    insertKV.run('customModels', 'freellmapi', JSON.stringify(customModelsList));
-    insertKV.run('customModels', 'custom', JSON.stringify(customModelsList));
-
-    // 2. Seed FreeLLMAPI provider connection
-    const insertConn = db.prepare(`
-      INSERT INTO provider_connections (
-        id, provider, auth_type, name, priority, is_active,
-        api_key, provider_specific_data, display_name,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        provider = excluded.provider,
-        api_key = excluded.api_key,
-        provider_specific_data = excluded.provider_specific_data,
-        is_active = 1,
-        updated_at = excluded.updated_at
-    `);
-
     const unifiedKey =
       process.env.UNIFIED_API_KEY ||
       process.env.FREELLMAPI_KEY ||
@@ -241,33 +167,103 @@ export async function seedDatabase() {
     const freeLlmApiUrl =
       process.env.FREELLMAPI_URL || 'https://freellmapi-backup.onrender.com/v1';
 
-    insertConn.run(
-      'conn-freellmapi',
-      'openai-compatible',
-      'api_key',
-      'FreeLLMAPI Primary Gateway',
-      100,
-      1,
-      unifiedKey,
-      JSON.stringify({ baseUrl: freeLlmApiUrl }),
-      'FreeLLMAPI Flagship Hub',
-      now,
-      now
-    );
-
-    // 3. Seed unified API key
-    const insertApiKey = db.prepare(`
-      INSERT INTO api_keys (id, name, key, created_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET key = excluded.key
+    // 1. Seed customModels in key_value table
+    const insertKV = db.prepare(`
+      INSERT INTO key_value (namespace, key, value)
+      VALUES (?, ?, ?)
+      ON CONFLICT(namespace, key) DO UPDATE SET value = excluded.value
     `);
-    insertApiKey.run('key-unified', 'OmniRoute Master Key', unifiedKey, now);
+    insertKV.run('customModels', 'freellmapi', JSON.stringify(customModelsList));
+    insertKV.run('customModels', 'custom', JSON.stringify(customModelsList));
+    insertKV.run('customModels', 'node-freellmapi', JSON.stringify(customModelsList));
 
-    console.log(`[Seed] Successfully seeded 107 Flagship Models into OmniRoute SQLite DB.`);
+    // 2. If provider_nodes table exists, register FreeLLMAPI compatible node
+    if (tables.includes('provider_nodes')) {
+      const insertNode = db.prepare(`
+        INSERT INTO provider_nodes (
+          id, type, name, prefix, api_type, base_url, chat_path, models_path, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          base_url = excluded.base_url,
+          chat_path = excluded.chat_path,
+          updated_at = excluded.updated_at
+      `);
+      insertNode.run(
+        'node-freellmapi',
+        'openai-compatible',
+        'FreeLLMAPI Primary Gateway',
+        'freellmapi',
+        'openai-compatible',
+        freeLlmApiUrl,
+        '/chat/completions',
+        '/models',
+        now,
+        now
+      );
+    }
+
+    // 3. If provider_connections table exists, register FreeLLMAPI connection
+    if (tables.includes('provider_connections')) {
+      const insertConn = db.prepare(`
+        INSERT INTO provider_connections (
+          id, provider, auth_type, name, priority, is_active,
+          api_key, provider_specific_data, display_name, default_model,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          provider = excluded.provider,
+          api_key = excluded.api_key,
+          provider_specific_data = excluded.provider_specific_data,
+          display_name = excluded.display_name,
+          default_model = excluded.default_model,
+          is_active = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      insertConn.run(
+        'conn-freellmapi',
+        'node-freellmapi',
+        'api_key',
+        'FreeLLMAPI Primary Gateway',
+        100,
+        1,
+        unifiedKey,
+        JSON.stringify({ baseUrl: freeLlmApiUrl }),
+        'FreeLLMAPI Flagship Hub',
+        'claude-opus-5.5',
+        now,
+        now
+      );
+    }
+
+    // 4. Seed master unified API key in api_keys table
+    try {
+      const insertApiKey = db.prepare(`
+        INSERT INTO api_keys (id, name, key, model_access_mode, allowed_models, no_log, created_at)
+        VALUES (?, ?, ?, 'all', '[]', 0, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          key = excluded.key,
+          model_access_mode = 'all',
+          allowed_models = '[]'
+      `);
+      insertApiKey.run('key-unified', 'OmniRoute Master Key', unifiedKey, now);
+    } catch {
+      // Fallback if schema variant differs
+      const insertBasicKey = db.prepare(`
+        INSERT INTO api_keys (id, name, key, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET key = excluded.key
+      `);
+      insertBasicKey.run('key-unified', 'OmniRoute Master Key', unifiedKey, now);
+    }
+
+    console.log(`[Seed] Successfully registered all 107 Flagship Models into OmniRoute!`);
     if (typeof db.close === 'function') db.close();
   } catch (err) {
-    console.warn('[Seed] Non-fatal seeding warning:', err.message);
+    console.warn('[Seed] Non-fatal seeding notice:', err.message);
   }
 }
 
-seedDatabase().catch((e) => console.warn('[Seed] Non-fatal catch:', e.message));
+seedDatabase().catch((e) => console.warn('[Seed] Non-fatal notice:', e.message));
