@@ -112,29 +112,33 @@ const FLAGSHIP_MODELS = [
 ];
 
 export async function seedDatabase() {
-  const dataDir = process.env.DATA_DIR || '/app/data';
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-
-  const dbPath = path.join(dataDir, 'storage.sqlite');
-  console.log(`[Seed] Checking database at ${dbPath}...`);
-
-  let Database;
   try {
-    const betterSqlite = await import('better-sqlite3');
-    Database = betterSqlite.default || betterSqlite;
-  } catch {
-    try {
-      const nodeSqlite = await import('node:sqlite');
-      Database = nodeSqlite.DatabaseSync;
-    } catch (e) {
-      console.warn('[Seed] Could not load better-sqlite3 or node:sqlite:', e.message);
-      return;
+    const dataDir = process.env.DATA_DIR || '/app/data';
+    if (!fs.existsSync(dataDir)) {
+      try {
+        fs.mkdirSync(dataDir, { recursive: true });
+      } catch (err) {
+        console.warn(`[Seed] Cannot create ${dataDir}, continuing:`, err.message);
+      }
     }
-  }
 
-  try {
+    const dbPath = path.join(dataDir, 'storage.sqlite');
+    console.log(`[Seed] Checking database at ${dbPath}...`);
+
+    let Database;
+    try {
+      const betterSqlite = await import('better-sqlite3');
+      Database = betterSqlite.default || betterSqlite;
+    } catch {
+      try {
+        const nodeSqlite = await import('node:sqlite');
+        Database = nodeSqlite.DatabaseSync;
+      } catch (e) {
+        console.warn('[Seed] Could not load SQLite library:', e.message);
+        return;
+      }
+    }
+
     const db = new Database(dbPath);
 
     // Ensure core tables exist
@@ -262,8 +266,8 @@ export async function seedDatabase() {
     console.log(`[Seed] Successfully seeded 107 Flagship Models into OmniRoute SQLite DB.`);
     if (typeof db.close === 'function') db.close();
   } catch (err) {
-    console.warn('[Seed] Error during seeding:', err.message);
+    console.warn('[Seed] Non-fatal seeding warning:', err.message);
   }
 }
 
-seedDatabase().catch((e) => console.error('[Seed] Unhandled error:', e));
+seedDatabase().catch((e) => console.warn('[Seed] Non-fatal catch:', e.message));
